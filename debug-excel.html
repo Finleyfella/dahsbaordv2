@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Excel Data Visualizer</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        h1, h2 {
+            color: #333;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        .section {
+            background: white;
+            padding: 20px;
+            margin: 20px 0;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+        .chart-wrapper {
+            position: relative;
+            width: 100%;
+            height: 400px;
+            margin: 20px 0;
+        }
+        #output {
+            white-space: pre-wrap;
+            background: #f0f0f0;
+            padding: 10px;
+            border-radius: 4px;
+            overflow-x: auto;
+        }
+        .columns-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 10px;
+        }
+        .column-item {
+            background: #e8f4f8;
+            padding: 10px;
+            border-left: 4px solid #3a7bd5;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📊 Excel Data Visualizer</h1>
+        
+        <div class="section">
+            <h2>Available Columns</h2>
+            <div id="columnsOutput" class="columns-list"></div>
+        </div>
+        
+        <div class="section">
+            <h2>Matching Status Distribution</h2>
+            <div class="chart-wrapper">
+                <canvas id="matchingStatusChart"></canvas>
+            </div>
+        </div>
+        
+        <div class="section">
+            <h2>Competence Date by Month</h2>
+            <div class="chart-wrapper">
+                <canvas id="competenceDateChart"></canvas>
+            </div>
+        </div>
+        
+        <div class="section">
+            <h2>Data Summary</h2>
+            <div id="summaryOutput"></div>
+        </div>
+        
+        <div class="section">
+            <h2>First Row Data</h2>
+            <div id="output"></div>
+        </div>
+    </div>
+    
+    <script>
+        let matchingStatusChartInstance = null;
+        let competenceDateChartInstance = null;
+        
+        fetch('NHS-Compliance-Matrix.xlsx')
+            .then(response => response.arrayBuffer())
+            .then(arrayBuffer => {
+                const arr = new Uint8Array(arrayBuffer);
+                const workbook = XLSX.read(arr, { type: 'array' });
+                
+                console.log('Sheet names:', workbook.SheetNames);
+                const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                const jsonData = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
+                
+                if (jsonData && jsonData.length > 0) {
+                    const columns = Object.keys(jsonData[0]);
+                    console.log('Columns:', columns);
+                    
+                    // Display columns
+                    let columnsHtml = '';
+                    columns.forEach((col, idx) => {
+                        columnsHtml += `<div class="column-item"><strong>[${idx}]</strong> "${col}"</div>`;
+                    });
+                    document.getElementById('columnsOutput').innerHTML = columnsHtml;
+                    
+                    // Display first row
+                    document.getElementById('output').textContent = JSON.stringify(jsonData[0], null, 2);
+                    
+                    // Find matching status and competence date columns
+                    const matchingStatusCol = columns.find(col => {
+                        const lower = col.toLowerCase().trim();
+                        return (lower.includes('matching') && lower.includes('status')) ||
+                               lower === 'matching status' ||
+                               lower === 'match status' ||
+                               lower === 'status';
+                    });
+                    
+                    const competenceDateCol = columns.find(col => {
+                        const lower = col.toLowerCase().trim();
+                        return (lower.includes('competence') && lower.includes('date')) ||
+                               lower === 'competence date' ||
+                               lower === 'competence' ||
+                               lower === 'date' ||
+                               lower.includes('expiry') ||
+                               lower.includes('expiration');
+                    });
+                    
+                    console.log('Matching Status Column:', matchingStatusCol);
+                    console.log('Competence Date Column:', competenceDateCol);
+                    
+                    let summaryHtml = `<p><strong>Total Records:</strong> ${jsonData.length}</p>`;
+                    
+                    if (matchingStatusCol) {
+                        // Process matching status
+                        const matches = jsonData.filter(item => 
+                            item[matchingStatusCol] && 
+                            item[matchingStatusCol].toString().toLowerCase().trim() === 'match'
+                        ).length;
+                        const nonMatches = jsonData.length - matches;
+                        
+                        summaryHtml += `<p><strong>Matches:</strong> ${matches} (${(matches/jsonData.length*100).toFixed(1)}%)</p>`;
+                        summaryHtml += `<p><strong>Non-Matches:</strong> ${nonMatches} (${(nonMatches/jsonData.length*100).toFixed(1)}%)</p>`;
+                        
+                        // Create matching status chart
+                        createMatchingStatusChart(matches, nonMatches);
+                    } else {
+                        summaryHtml += '<p style="color: red;"><strong>⚠️ Matching Status column not found</strong></p>';
+                    }
+                    
+                    if (competenceDateCol) {
+                        // Process competence dates
+                        const monthCounts = processCompetenceDates(jsonData, competenceDateCol);
+                        summaryHtml += `<p><strong>Competence Date Column:</strong> "${competenceDateCol}"</p>`;
+                        
+                        // Create competence date chart
+                        createCompetenceDateChart(monthCounts);
+                    } else {
+                        summaryHtml += '<p style="color: red;"><strong>⚠️ Competence Date column not found</strong></p>';
+                    }
+                    
+                    document.getElementById('summaryOutput').innerHTML = summaryHtml;
+                }
+            })
+            .catch(error => {
+                console.error('Error:', error);
+                document.getElementById('output').textContent = 'Error: ' + error.message;
+            });
+        
+        function processCompetenceDates(data, dateColumn) {
+            const monthCounts = {
+                'January': 0, 'February': 0, 'March': 0, 'April': 0,
+                'May': 0, 'June': 0, 'July': 0, 'August': 0,
+                'September': 0, 'October': 0, 'November': 0, 'December': 0
+            };
+
+            const months = ['January', 'February', 'March', 'April', 'May', 'June', 
+                           'July', 'August', 'September', 'October', 'November', 'December'];
+
+            data.forEach(item => {
+                const dateField = item[dateColumn];
+                if (dateField && dateField.toString().trim() !== '') {
+                    try {
+                        let date;
+                        const dateValue = dateField;
+                        
+                        if (typeof dateValue === 'number') {
+                            // Excel serial number (1 = January 1, 1900)
+                            date = new Date((dateValue - 25569) * 86400 * 1000);
+                        } else {
+                            // Try parsing as string
+                            date = new Date(dateValue);
+                        }
+                        
+                        if (!isNaN(date.getTime())) {
+                            const monthIndex = date.getMonth();
+                            monthCounts[months[monthIndex]]++;
+                        }
+                    } catch (error) {
+                        console.warn('Error parsing date:', dateField, error);
+                    }
+                }
+            });
+
+            return monthCounts;
+        }
+        
+        function createMatchingStatusChart(matches, nonMatches) {
+            const ctx = document.getElementById('matchingStatusChart');
+            if (!ctx) return;
+
+            if (matchingStatusChartInstance) {
+                matchingStatusChartInstance.destroy();
+            }
+
+            matchingStatusChartInstance = new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Match', 'Non-Match'],
+                    datasets: [{
+                        data: [matches, nonMatches],
+                        backgroundColor: [
+                            '#a8e6cf',
+                            '#ff9a9e'
+                        ],
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            position: 'bottom'
+                        }
+                    }
+                }
+            });
+        }
+        
+        function createCompetenceDateChart(monthCounts) {
+            const ctx = document.getElementById('competenceDateChart');
+            if (!ctx) return;
+
+            if (competenceDateChartInstance) {
+                competenceDateChartInstance.destroy();
+            }
+
+            const labels = Object.keys(monthCounts);
+            const data = Object.values(monthCounts);
+
+            competenceDateChartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'People Going Off Competence',
+                        data: data,
+                        backgroundColor: '#3a7bd5',
+                        borderColor: '#2a5aa5',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            display: true,
+                            position: 'top'
+                        }
+                    },
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            max: Math.max(...data) + 5
+                        }
+                    }
+                }
+            });
+        }
+    </script>
+</body>
+</html>
